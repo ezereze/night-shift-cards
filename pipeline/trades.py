@@ -57,14 +57,24 @@ def trading_day(t: dt.datetime) -> dt.date:
     return t.date() + dt.timedelta(days=1) if t.hour >= 18 else t.date()
 
 
-def load(path) -> list:
+def load(path, unexited=None) -> list:
+    """Closed trades in closing order. If `unexited` is a list, entries that never got an exit (replaced by a later
+    entry on the same market, or still open at the end of the log) are added to it as (trading_day, market, time)."""
     with open(path, newline='', encoding='utf-8-sig') as fh:
         rows = list(csv.DictReader(fh))
     open_trades, out = {}, []
+
+    def note(e):
+        t = _time(e.get('time_et'))
+        if unexited is not None and t is not None:
+            unexited.append((trading_day(t), (e.get('market') or '').strip(), t))
+
     for r in rows:
         ev = (r.get('event') or '').strip()
         key = ((r.get('market') or '').strip(), (r.get('acct') or '').strip())
         if ev == 'entry':
+            if key in open_trades:
+                note(open_trades[key])
             open_trades[key] = r
             continue
         if ev != 'exit':
@@ -88,4 +98,6 @@ def load(path) -> list:
             best_r=_dec(r.get('best_r')),
             acct=key[1],
         ))
+    for e in open_trades.values():
+        note(e)
     return out

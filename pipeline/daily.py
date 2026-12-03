@@ -13,6 +13,7 @@ exit 4  too early (before 17:05 ET): nothing to post
 exit 5  already posted
 exit 2  a check failed: post nothing (reasons in OUTDIR/post.json and on stderr)
 exit 6  the server's export looks stopped: post nothing
+exit 7  the day has a trade with no exit in the log (closed outside the bot, or still open): post nothing
 """
 import argparse
 import datetime as dt
@@ -150,7 +151,19 @@ def main():
             print('the server has not synced the trade log for '
                   + ('a while' if age is None else f'{age:.0f} minutes') + '; nothing posted', file=sys.stderr)
             return 6
-    built = build(T.load(a.data), day)
+    unexited = []
+    all_trades = T.load(a.data, unexited)
+    loose = sorted((m, t) for d, m, t in unexited if d == day)
+    if loose:
+        # a trade without a recorded exit (closed outside the bot, or still open): the day's numbers would be
+        # incomplete, and a Story must never leave out a loss
+        why = ', '.join(f'{m} entered {t:%H:%M} ET' for m, t in loose)
+        (out / 'post.json').write_text(json.dumps({'day': day.isoformat(), 'post': False,
+                                                   'why': f'trades with no exit in the log: {why}'}))
+        print(f'{day}: not posting, the log has trades with no exit ({why}). Their results are needed first.',
+              file=sys.stderr)
+        return 7
+    built = build(all_trades, day)
     if built is None:
         (out / 'post.json').write_text(json.dumps({'day': day.isoformat(), 'post': False, 'why': 'no closed trades'}))
         print(f'{day}: no closed trades, nothing to post')
