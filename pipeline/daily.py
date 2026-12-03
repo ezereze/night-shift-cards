@@ -59,27 +59,36 @@ def week_number(day: dt.date) -> int:
     return (monday - WEEK1_MONDAY).days // 7 + 1
 
 
-def build(all_trades, day: dt.date):
-    today = [t for t in all_trades if t.day == day]
+def build(all_trades, day: dt.date, attempt=None, since=None):
+    """With `since` (an eval attempt's start), only that attempt's trades count, and the running total is the
+    attempt's so far instead of the week's."""
+    pool = [t for t in all_trades if since is None or (t.entry_et or t.exit_et) >= since]
+    today = [t for t in pool if t.day == day]
     if not today:
         return None
-    monday = day - dt.timedelta(days=day.weekday())
-    before = sum((t.pnl for t in all_trades if monday <= t.day < day), Decimal('0'))
+    wk = week_number(day)
+    if since is not None:
+        before = sum((t.pnl for t in pool if t.day < day), Decimal('0'))
+        run_label = f'Attempt {attempt}'
+    else:
+        monday = day - dt.timedelta(days=day.weekday())
+        before = sum((t.pnl for t in pool if monday <= t.day < day), Decimal('0'))
+        run_label = f'Week {wk}'
     total = sum((t.pnl for t in today), Decimal('0'))
     week = before + total
-    wk = week_number(day)
     label = [f'Week {wk}', f'{day:%a} {day.day} {day:%b}']
     rows = [{'n': t.n, 'market': t.market, 'side': t.side, 'score': t.score,
              'r_text': r_text(t.r), 'pnl_text': money(t.pnl), 'sign': sgn(t.pnl)} for t in today]
     chunks = [rows[:MAIN_ROWS]] + [rows[i:i + MORE_ROWS] for i in range(MAIN_ROWS, len(rows), MORE_ROWS)]
     totals = {'day_text': money(total), 'day_sign': sgn(total), 'count': len(today),
               'won': sum(t.pnl > 0 for t in today), 'lost': sum(t.pnl < 0 for t in today),
-              'even': sum(t.pnl == 0 for t in today), 'week_label': f'Week {wk}',
+              'even': sum(t.pnl == 0 for t in today), 'week_label': run_label,
               'week_text': money(week), 'week_sign': sgn(week)}
     pages = [{'mode': 'main' if i == 0 else 'more', 'label': label, 'page': i + 1, 'pages': len(chunks),
               'trades': c, 'totals': totals} for i, c in enumerate(chunks)]
     summary = (f'{day:%a} {day.day} {day:%b}: {len(today)} trade{"s" if len(today) != 1 else ""}, '
-               f'{money(total)} before fees (week {wk} so far {money(week)}). Trades #{today[0].n}–#{today[-1].n}.')
+               f'{money(total)} before fees ({run_label.lower()} so far {money(week)}). '
+               + (f'Trade #{today[0].n}.' if len(today) == 1 else f'Trades #{today[0].n}–#{today[-1].n}.'))
     return pages, summary, today
 
 
@@ -126,6 +135,8 @@ def main():
     ap.add_argument('--posted-dir')
     ap.add_argument('--sync-file')
     ap.add_argument('--extra', help='corrections file (rows the bot never logged); ignored if missing')
+    ap.add_argument('--config', help='story.json: {"attempt": N, "since": "YYYY-MM-DD HH:MM:SS" (ET)}; '
+                                     'only that attempt counts. Ignored if missing')
     a = ap.parse_args()
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -155,7 +166,12 @@ def main():
     unexited = []
     extra = a.extra if a.extra and pathlib.Path(a.extra).exists() else None
     all_trades = T.load(a.data, unexited, extra)
-    loose = sorted((m, t) for d, m, t in unexited if d == day)
+    attempt = since = None
+    if a.config and pathlib.Path(a.config).exists():
+        cfg = json.loads(pathlib.Path(a.config).read_text())
+        attempt = cfg.get('attempt')
+        since = dt.datetime.strptime(cfg['since'], '%Y-%m-%d %H:%M:%S') if cfg.get('since') else None
+    loose = sorted((m, t) for d, m, t in unexited if d == day and (since is None or t >= since))
     if loose:
         # a trade without a recorded exit (closed outside the bot, or still open): the day's numbers would be
         # incomplete, and a Story must never leave out a loss
@@ -165,7 +181,7 @@ def main():
         print(f'{day}: not posting, the log has trades with no exit ({why}). Their results are needed first.',
               file=sys.stderr)
         return 7
-    built = build(all_trades, day)
+    built = build(all_trades, day, attempt, since)
     if built is None:
         (out / 'post.json').write_text(json.dumps({'day': day.isoformat(), 'post': False, 'why': 'no closed trades'}))
         print(f'{day}: no closed trades, nothing to post')
