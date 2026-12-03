@@ -57,11 +57,17 @@ def trading_day(t: dt.datetime) -> dt.date:
     return t.date() + dt.timedelta(days=1) if t.hour >= 18 else t.date()
 
 
-def load(path, unexited=None) -> list:
+def load(path, unexited=None, extra=None) -> list:
     """Closed trades in closing order. If `unexited` is a list, entries that never got an exit (replaced by a later
-    entry on the same market, or still open at the end of the log) are added to it as (trading_day, market, time)."""
+    entry on the same market, or still open at the end of the log) are added to it as (trading_day, market, time).
+    `extra` is an optional corrections file with the same columns: rows the bot never logged (an exit made outside
+    the bot, taken from the broker's fills). It is merged into the log by time."""
     with open(path, newline='', encoding='utf-8-sig') as fh:
         rows = list(csv.DictReader(fh))
+    if extra:
+        with open(extra, newline='', encoding='utf-8-sig') as fh:
+            rows += [r for r in csv.DictReader(fh) if (r.get('time_et') or '').strip()]
+        rows.sort(key=lambda r: (r.get('time_et') or '').strip())      # stable: same-second rows keep their order
     open_trades, out = {}, []
 
     def note(e):

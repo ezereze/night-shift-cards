@@ -59,7 +59,7 @@ jobs:
           DAY: ${{ inputs.day }}
           DRAFT: ${{ inputs.draft }}
         run: |
-          args="--data data/trades.csv --out out --sync-file data/sync.txt"
+          args="--data data/trades.csv --extra data/corrections.csv --out out --sync-file data/sync.txt"
           if [ "$DRAFT" != "true" ]; then args="$args --posted-dir cards/cards"; fi
           if [ -n "$DAY" ]; then args="$args --day $DAY"; else args="$args --after-close"; fi
           set +e

@@ -125,6 +125,7 @@ def main():
     ap.add_argument('--after-close', action='store_true')
     ap.add_argument('--posted-dir')
     ap.add_argument('--sync-file')
+    ap.add_argument('--extra', help='corrections file (rows the bot never logged); ignored if missing')
     a = ap.parse_args()
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -152,7 +153,8 @@ def main():
                   + ('a while' if age is None else f'{age:.0f} minutes') + '; nothing posted', file=sys.stderr)
             return 6
     unexited = []
-    all_trades = T.load(a.data, unexited)
+    extra = a.extra if a.extra and pathlib.Path(a.extra).exists() else None
+    all_trades = T.load(a.data, unexited, extra)
     loose = sorted((m, t) for d, m, t in unexited if d == day)
     if loose:
         # a trade without a recorded exit (closed outside the bot, or still open): the day's numbers would be
