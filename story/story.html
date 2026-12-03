@@ -1,0 +1,128 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<!-- Daily Story card, 1080x1920. Every number arrives already worked out (pipeline/daily.py); this page only draws it. -->
+<style>
+@font-face{font-family:G;src:url(fonts/geist-latin-wght-normal.woff2) format('woff2');font-weight:100 900}
+@font-face{font-family:GM;src:url(fonts/geist-mono-latin-wght-normal.woff2) format('woff2');font-weight:100 900}
+:root{--ink:#F3F0EA;--dim:#8E8B85;--faint:#1F1E1C;--green:#37E29A;--red:#FF5D61;--k:1}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1080px;height:1920px;background:#000;overflow:hidden}
+#stage{position:absolute;inset:0;background:#000;color:var(--ink)}
+.abs{position:absolute}
+.mono{font-family:GM;font-weight:450;letter-spacing:.16em;text-transform:uppercase}
+#tag{left:0;top:252px;width:1080px;text-align:center;font-size:21px;color:var(--dim);letter-spacing:.24em}
+#tag b{color:var(--ink);font-weight:500}
+#when{left:96px;top:352px;font-size:25px;color:var(--dim)}
+#tot{left:86px;top:392px;font-family:GM;font-weight:500;font-size:150px;letter-spacing:-.05em;line-height:1;white-space:nowrap}
+#totk{left:96px;top:560px;font-size:21px;color:var(--dim)}
+#stats{left:94px;top:598px;font-family:G;font-size:36px;letter-spacing:-.01em;color:var(--ink);white-space:nowrap}
+#stats span{color:var(--dim)}
+#bun{left:792px;top:318px;width:226px;height:226px}
+#list{left:92px;top:660px;width:896px;border-bottom:1px solid var(--faint)}
+.more #list{top:410px}
+.row{height:62px;border-top:1px solid var(--faint);display:flex;align-items:center;white-space:nowrap}
+.row .n{width:86px;font-family:GM;font-size:calc(23px * var(--k));letter-spacing:.02em;color:var(--dim)}
+.row .m{flex:1;font-family:G;font-size:calc(33px * var(--k));color:var(--ink)}
+.row .m span{color:var(--dim);margin-left:12px}
+.row .s{width:84px;text-align:center}
+.row .s i{display:inline-block;min-width:58px;padding:calc(5px * var(--k)) 0 calc(4px * var(--k));border:1.5px solid #3A3935;border-radius:999px;font-style:normal;font-family:GM;font-size:calc(22px * var(--k));color:var(--dim);text-align:center}
+.row .s i.top{border-color:var(--ink);color:var(--ink)}
+.row .r{width:150px;text-align:right;font-family:GM;font-size:calc(23px * var(--k));color:var(--dim)}
+.row .p{width:226px;text-align:right;font-family:GM;font-weight:500;font-size:calc(37px * var(--k));letter-spacing:-.03em}
+.hdr{height:30px;display:flex;align-items:flex-end;padding-bottom:6px;white-space:nowrap;font-size:16px;color:#5E5C57}
+.hdr div{font-family:GM;font-size:16px;color:#5E5C57}
+#weekk{left:96px;top:1372px;font-size:21px;color:var(--dim)}
+#week{left:572px;top:1352px;width:416px;text-align:right;font-family:GM;font-weight:500;font-size:58px;letter-spacing:-.04em;white-space:nowrap}
+#cont{left:96px;top:352px;font-size:25px;color:var(--dim);display:none}
+.more #cont{display:block}
+.more #when,.more #tot,.more #totk,.more #stats,.more #bun,.more #weekk,.more #week{display:none}
+#disc{left:96px;width:888px;top:1446px;text-align:left;font-family:G;font-size:24px;line-height:1.36;color:var(--dim)}
+#vig{position:absolute;inset:0;background:radial-gradient(ellipse 80% 62% at 50% 46%,rgba(0,0,0,0) 58%,rgba(0,0,0,.5) 100%)}
+#grain{position:absolute;inset:0;background:url(grain0.png);background-size:1080px 1920px;mix-blend-mode:overlay;opacity:.11}
+</style>
+</head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <radialGradient id="screenlight" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#F3F0EA" stop-opacity=".16"/><stop offset=".55" stop-color="#F3F0EA" stop-opacity=".05"/><stop offset="1" stop-color="#F3F0EA" stop-opacity="0"/></radialGradient>
+</defs></svg>
+<div id="stage">
+  <div id="tag" class="abs mono">Can my bot replace my job?&nbsp;&nbsp;·&nbsp;&nbsp;<b>Daily</b></div>
+  <div id="when" class="abs mono"></div>
+  <div id="cont" class="abs mono"></div>
+  <div id="tot" class="abs"></div>
+  <div id="totk" class="abs mono">today&nbsp;&nbsp;·&nbsp;&nbsp;before fees</div>
+  <div id="stats" class="abs"></div>
+  <div id="bun" class="abs"></div>
+  <div id="list" class="abs"></div>
+  <div id="weekk" class="abs mono"></div>
+  <div id="week" class="abs"></div>
+  <div id="disc" class="abs">Not financial advice. Futures trading is risky and most traders lose money. Results are from a prop-firm evaluation account.</div>
+  <div id="vig"></div><div id="grain"></div>
+</div>
+<script>
+const D = window.DAY;
+const $ = id => document.getElementById(id);
+const SEP = '&nbsp;&nbsp;·&nbsp;&nbsp;';
+const col = s => s > 0 ? 'var(--green)' : s < 0 ? 'var(--red)' : 'var(--dim)';
+const glow = s => s > 0 ? '0 0 34px rgba(55,226,154,.32)' : s < 0 ? '0 0 34px rgba(255,93,97,.30)' : 'none';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+if (D.mode === 'more') document.body.classList.add('more');
+
+const n = D.trades.length;
+const room = D.mode === 'more' ? 992 : 620;                       // list height available, in px
+const rowH = Math.min(62, Math.floor(room / Math.max(1, n)));
+document.documentElement.style.setProperty('--k', (rowH / 62).toFixed(3));
+$('list').innerHTML = '<div class="hdr mono"><div style="width:86px">trade</div><div style="flex:1"></div>' +
+  '<div style="width:84px;text-align:center">setup</div><div style="width:150px;text-align:right">R</div><div style="width:226px;text-align:right">result</div></div>';
+for (const t of D.trades) {
+  const r = document.createElement('div'); r.className = 'row'; r.style.height = rowH + 'px';
+  r.innerHTML = `<div class="n">#${t.n}</div><div class="m">${esc(t.market)}<span>${esc(t.side)}</span></div>` +
+    `<div class="s"><i class="${t.score !== null && t.score >= 90 ? 'top' : ''}">${t.score === null ? '–' : t.score}</i></div>` +
+    `<div class="r">${esc(t.r_text)}</div><div class="p" style="color:${col(t.sign)}">${esc(t.pnl_text)}</div>`;
+  $('list').appendChild(r);
+}
+if (D.mode === 'more') {
+  $('cont').innerHTML = D.label.map(esc).join(SEP) + SEP + D.page + ' of ' + D.pages;
+} else {
+  const T = D.totals;
+  $('when').innerHTML = D.label.map(esc).join(SEP) + (D.pages > 1 ? SEP + '1 of ' + D.pages : '');
+  $('tot').textContent = T.day_text; $('tot').style.color = col(T.day_sign); $('tot').style.textShadow = glow(T.day_sign);
+  $('stats').innerHTML = `${T.count} trade${T.count === 1 ? '' : 's'}<span>${SEP}</span>${T.won} won<span>${SEP}</span>${T.lost} lost` +
+    (T.even ? `<span>${SEP}</span>${T.even} even` : '');
+  $('weekk').innerHTML = esc(T.week_label) + SEP + 'so far' + SEP + 'before fees';
+  $('week').textContent = T.week_text; $('week').style.color = col(T.week_sign);
+  /* the series bunny, asleep at the laptop while the bot works */
+  $('bun').innerHTML = `<svg width="100%" height="100%" viewBox="0 0 600 600">
+   <ellipse cx="300" cy="380" rx="300" ry="230" fill="url(#screenlight)"/>
+   <g fill="none" stroke="#F3F0EA" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" filter="url(#soft)">
+    <path d="M322 142 C326 102 338 52 356 33 C372 17 389 29 383 62 C378 92 362 126 346 153"/><path d="M339 132 C345 102 355 72 366 52" stroke-width="6" opacity=".7"/>
+    <path d="M282 141 C270 108 240 94 212 102 C186 110 172 140 178 174 C182 196 194 206 205 201 C218 195 222 172 234 158 C242 149 250 146 257 150"/>
+    <path d="M300 140 C352 140 392 182 392 236 C392 292 350 326 300 326 C250 326 208 292 208 236 C208 182 248 140 300 140 Z"/>
+    <path d="M252 236 Q266 246 280 236"/><path d="M320 236 Q334 246 348 236"/>
+    <path d="M292 259 Q300 253 308 259 Q304 268 300 269 Q296 268 292 259 Z" fill="#F3F0EA" stroke-width="3"/>
+    <path d="M288 280 Q294 287 300 280 Q306 287 312 280" stroke-width="6"/>
+    <path d="M240 306 C216 332 202 370 200 424"/><path d="M360 306 C384 332 398 370 400 424"/>
+    <path d="M150 392 L450 392 L440 562 L160 562 Z" fill="#000"/>
+    <path d="M238 393 Q248 377 260 393 M340 393 Q352 377 362 393" stroke-width="7"/>
+    <path d="M40 562 L560 562"/>
+   </g>
+   <g font-family="GM" font-size="40" fill="#8E8B85"><text x="398" y="128">z</text><text x="424" y="94">z</text><text x="452" y="58">z</text></g>
+  </svg>`;
+}
+/* sizes are fitted once the real fonts are in, then what was drawn is reported to the renderer */
+Promise.all([document.fonts.load('500 150px GM'), document.fonts.load('36px G')]).then(() => {
+  /* a long total (four figures and up) shrinks to stay clear of the bunny */
+  if (D.mode !== 'more')
+    for (let fs = 150; $('tot').scrollWidth > 690 && fs > 70; fs -= 4) $('tot').style.fontSize = (fs - 4) + 'px';
+  /* a result too wide for its column shrinks rather than running into the R column */
+  document.querySelectorAll('#list .row .p').forEach(p => {
+    let fs = parseFloat(getComputedStyle(p).fontSize);
+    while (p.scrollWidth > p.clientWidth && fs > 16) { fs -= 1; p.style.fontSize = fs + 'px'; }
+  });
+  window.__DRAWN = {
+    rows: [...document.querySelectorAll('#list .row')].map(r => ({ n: r.querySelector('.n').textContent, p: r.querySelector('.p').textContent, r: r.querySelector('.r').textContent })),
+    tot: $('tot').textContent, week: $('week').textContent, stats: $('stats').textContent, disc: $('disc').textContent
+  };
+});
+</script>
+</body></html>

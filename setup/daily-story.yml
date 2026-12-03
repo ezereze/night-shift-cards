@@ -1,0 +1,97 @@
+# Posts the day's Story card to Instagram after the 17:00 ET close, on GitHub's servers (no Claude usage).
+# Lives in the private night-shift-data repo as .github/workflows/daily-story.yml. Needs two secrets there:
+#   NS_TOKEN        the same GitHub token as the server (Contents read and write on night-shift-data and night-shift-cards)
+#   BUFFER_API_KEY  from Buffer's Settings > API
+name: Daily Story
+
+on:
+  schedule:
+    - cron: '20 21 * * 1-5'   # 17:20 in New York while daylight saving is on (the later run then finds it posted)
+    - cron: '20 22 * * 1-5'   # 17:20 in New York in winter (the earlier run is then too early and stops)
+  workflow_dispatch:
+    inputs:
+      day:
+        description: 'Trading day, YYYY-MM-DD (blank: today, after the close)'
+        required: false
+        default: ''
+      draft:
+        description: 'Save it in Buffer as a draft instead of posting (a test)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily-story
+  cancel-in-progress: false
+
+jobs:
+  story:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARDS_REPO: ezereze/night-shift-cards
+      BUFFER_CHANNEL: 6b10e09a8541f09ecb28d579
+      NS_BROWSER: bundled
+    steps:
+      - name: Get the trade log
+        uses: actions/checkout@v4
+        with:
+          path: data
+
+      - name: Get the code and the posted cards
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CARDS_REPO }}
+          token: ${{ secrets.NS_TOKEN }}
+          path: cards
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install the card renderer
+        run: |
+          pip install --quiet playwright==1.63.0
+          python -m playwright install --with-deps chromium > /dev/null
+
+      - name: Build and check the cards
+        id: build
+        env:
+          DAY: ${{ inputs.day }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          args="--data data/trades.csv --out out --sync-file data/sync.txt"
+          if [ "$DRAFT" != "true" ]; then args="$args --posted-dir cards/cards"; fi
+          if [ -n "$DAY" ]; then args="$args --day $DAY"; else args="$args --after-close"; fi
+          set +e
+          python cards/pipeline/daily.py $args
+          code=$?
+          set -e
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          case $code in 0|3|4|5) exit 0 ;; *) exit $code ;; esac
+
+      - name: Publish the cards
+        id: publish
+        if: steps.build.outputs.code == '0'
+        env:
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          prefix=""; if [ "$DRAFT" = "true" ]; then prefix="draft-"; fi
+          python cards/pipeline/stage_cards.py --post out/post.json --dest cards/cards --prefix "$prefix"
+          day=$(python -c "import json; print(json.load(open('out/post.json'))['day'])")
+          cd cards
+          git config user.name "night-shift-bot"
+          git config user.email "night-shift-bot@users.noreply.github.com"
+          git add cards
+          git commit --quiet -m "Story $day"
+          git push --quiet
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Post to the Instagram Story
+        if: steps.build.outputs.code == '0'
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          SHA: ${{ steps.publish.outputs.sha }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          flag=""; if [ "$DRAFT" = "true" ]; then flag="--draft"; fi
+          python cards/pipeline/post_story.py --post out/post.json --repo "$CARDS_REPO" --sha "$SHA" --channel "$BUFFER_CHANNEL" $flag
