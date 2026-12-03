@@ -1,7 +1,8 @@
 # Night Shift export: one-time setup on the trading server. Paste this one line into PowerShell (no admin needed):
 #   [Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/ezereze/night-shift-cards/main/server/install.ps1 | iex
-# It finds the bot's trade log, keeps your GitHub token encrypted on this machine, sends the trades once to check
-# everything works, then repeats that every 10 minutes in the background. It never touches the bot or the trading platform.
+# Copy your GitHub token first: the setup reads it from the clipboard when it asks. It finds the bot's trade log, keeps
+# the token encrypted on this machine, sends the trades once to check everything works, then repeats that every
+# 10 minutes in the background. It never touches the bot or the trading platform.
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.Security
@@ -21,12 +22,28 @@ else { $src = (Read-Host 'Could not find trades.csv. Paste its full path').Trim(
 if (-not (Test-Path -LiteralPath $src)) { throw "No file at $src" }
 Write-Host "Trade log: $src"
 
-# 2. the GitHub token, kept encrypted on this machine only
-$sec = Read-Host 'Paste the GitHub token, then press Enter (it stays hidden)' -AsSecureString
-$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr).Trim() }
-finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-if ($plain.Length -lt 20) { throw 'That does not look like a GitHub token. Run the line again.' }
+# 2. the GitHub token, kept encrypted on this machine only. It is read straight from the clipboard (no pasting
+#    into a hidden prompt), and the clipboard is cleared afterwards.
+$tokenRx = '^(github_pat_|ghp_)\w{20,}$'
+$plain = ''
+if ($env:NS_TOKEN) { $plain = $env:NS_TOKEN.Trim(); Remove-Item Env:NS_TOKEN }
+if ($plain -notmatch $tokenRx) {
+    Write-Host 'Copy the GitHub token (it starts with github_pat_), then press Enter here.' -ForegroundColor Yellow
+    [void](Read-Host)
+    try { $plain = ([string](Get-Clipboard -Raw)).Trim() } catch { $plain = '' }
+    if ($plain -match $tokenRx) {
+        Write-Host 'Got the token from the clipboard.'
+        try { Set-Clipboard -Value ' ' } catch { }
+    }
+    else {
+        Write-Host 'No token on the clipboard. Right-click to paste it below (it stays hidden), then press Enter.'
+        $sec = Read-Host 'GitHub token' -AsSecureString
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr).Trim() }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    }
+}
+if ($plain -notmatch $tokenRx) { throw 'That does not look like a GitHub token (it starts with github_pat_). Copy it again and run the line again.' }
 $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plain), $null,
          [Security.Cryptography.DataProtectionScope]::LocalMachine)
 [IO.File]::WriteAllBytes((Join-Path $dir 'token.bin'), $bytes)
