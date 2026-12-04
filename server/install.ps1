@@ -1,16 +1,21 @@
-# Night Shift export: one-time setup on the trading server. Paste this one line into PowerShell (no admin needed):
+# Night Shift export: setup on the trading server. Paste this one line into PowerShell (no admin needed):
 #   [Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/ezereze/night-shift-cards/main/server/install.ps1 | iex
-# Copy your GitHub token first: the setup reads it from the clipboard when it asks. It finds the bot's trade log, keeps
-# the token encrypted on this machine, sends the trades once to check everything works, then repeats that every
-# 10 minutes in the background. It never touches the bot or the trading platform.
+# A first install asks you to copy your GitHub token (it reads it from the clipboard); a re-run reuses the saved one.
+# It finds the bot's trade log, keeps the token encrypted on this machine, sends the trades once, schedules that send
+# every 10 minutes, then starts the scheduled job once and waits until it has really sent: "Done" means it works.
+# It never touches the bot or the trading platform.
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.Security
 $owner = 'ezereze'
+$taskName = 'NightShiftExport'
 $dir = Join-Path $env:LOCALAPPDATA 'NightShiftExport'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$log = Join-Path $dir 'export.log'
+$tokenFile = Join-Path $dir 'token.bin'
+$scope = [Security.Cryptography.DataProtectionScope]::LocalMachine
 Write-Host ''
-Write-Host 'Night Shift export: one-time setup' -ForegroundColor Cyan
+Write-Host 'Night Shift export: setup' -ForegroundColor Cyan
 
 # 1. the bot's trade log (the newest trades.csv under Documents)
 $docs = [Environment]::GetFolderPath('MyDocuments')
@@ -22,11 +27,15 @@ else { $src = (Read-Host 'Could not find trades.csv. Paste its full path').Trim(
 if (-not (Test-Path -LiteralPath $src)) { throw "No file at $src" }
 Write-Host "Trade log: $src"
 
-# 2. the GitHub token, kept encrypted on this machine only. It is read straight from the clipboard (no pasting
-#    into a hidden prompt), and the clipboard is cleared afterwards.
+# 2. the GitHub token: the one saved last time if there is one, otherwise read from the clipboard
 $tokenRx = '^(github_pat_|ghp_)\w{20,}$'
 $plain = ''
 if ($env:NS_TOKEN) { $plain = $env:NS_TOKEN.Trim(); Remove-Item Env:NS_TOKEN }
+if ($plain -notmatch $tokenRx -and (Test-Path $tokenFile)) {
+    try { $plain = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($tokenFile), $null, $scope)) }
+    catch { $plain = '' }
+    if ($plain -match $tokenRx) { Write-Host 'Using the GitHub token saved last time.' }
+}
 if ($plain -notmatch $tokenRx) {
     Write-Host 'Copy the GitHub token (it starts with github_pat_), then press Enter here.' -ForegroundColor Yellow
     [void](Read-Host)
@@ -44,9 +53,7 @@ if ($plain -notmatch $tokenRx) {
     }
 }
 if ($plain -notmatch $tokenRx) { throw 'That does not look like a GitHub token (it starts with github_pat_). Copy it again and run the line again.' }
-$bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plain), $null,
-         [Security.Cryptography.DataProtectionScope]::LocalMachine)
-[IO.File]::WriteAllBytes((Join-Path $dir 'token.bin'), $bytes)
+[IO.File]::WriteAllBytes($tokenFile, [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plain), $null, $scope))
 $plain = $null
 
 # 3. settings and the export script
@@ -57,31 +64,65 @@ $ps1 = Join-Path $dir 'export.ps1'
 Set-Content -Path $ps1 -Value $code -Encoding UTF8
 Remove-Item (Join-Path $dir 'state.json') -ErrorAction SilentlyContinue
 
-# 4. one run now, to check the token and the repo
+# 4. one run now, in this window, to check the token and the repo
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1
 if ($LASTEXITCODE -ne 0) {
-    Write-Host (Get-Content (Join-Path $dir 'export.log') -Tail 1) -ForegroundColor Red
+    Write-Host (Get-Content $log -Tail 1) -ForegroundColor Red
     throw ('The first send failed (reason above), so nothing was scheduled. If it says 401 or 404, the token is wrong or ' +
            'cannot reach night-shift-data: make a new one with access to that repo and Contents set to Read and write, then run the line again.')
 }
 Write-Host 'First send worked: the trades are on GitHub.' -ForegroundColor Green
 
-# 5. every 10 minutes from now on, in the background
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 10)
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
-            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-try {
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ps1`""
-    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType S4U
-    Register-ScheduledTask -TaskName 'NightShiftExport' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+# 5. the schedule: every 10 minutes, all day, every day. 'background' runs whether or not you're logged in (needs
+#    admin rights to set up); 'session' runs inside your login through a launcher that opens no window.
+function Register-Export([string]$mode) {
+    $trigger = New-ScheduledTaskTrigger -Daily -At '00:00'
+    $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 10) `
+                           -RepetitionDuration (New-TimeSpan -Days 1)).Repetition
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
+                -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    if ($mode -eq 'background') {
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ps1`""
+        $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType S4U
+    }
+    else {
+        $vbs = Join-Path $dir 'run.vbs'
+        Set-Content -Path $vbs -Encoding Unicode -Value ('CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""' + $ps1 + '""", 0, False')
+        $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbs`""
+        $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive
+    }
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 }
-catch {
-    # without admin rights: run inside this login instead, through a launcher that opens no window
-    $vbs = Join-Path $dir 'run.vbs'
-    Set-Content -Path $vbs -Encoding Unicode -Value ('CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""' + $ps1 + '""", 0, False')
-    $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbs`""
-    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive
-    Register-ScheduledTask -TaskName 'NightShiftExport' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+
+# start the scheduled job once and wait (up to 90 s) until it has sent a heartbeat on its own
+function Test-Export {
+    $before = if (Test-Path $log) { @(Get-Content $log).Count } else { 0 }
+    New-Item -ItemType File -Force -Path (Join-Path $dir 'beat-now') | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 3
+        $new = if (Test-Path $log) { @(Get-Content $log | Select-Object -Skip $before) } else { @() }
+        if ($new -match 'sent heartbeat') { return $true }
+        if ($new -match 'error:') { Write-Host (($new -match 'error:') | Select-Object -Last 1) -ForegroundColor Red; return $false }
+    }
+    Write-Host 'The scheduled job did not send anything within 90 seconds.' -ForegroundColor Red
+    return $false
 }
-Write-Host 'Done. Your trades now sync to GitHub every 10 minutes. You can close this window.' -ForegroundColor Green
+
+$works = $false
+foreach ($mode in 'background', 'session') {
+    try { Register-Export $mode }
+    catch { Write-Host "Could not schedule it the $mode way: $($_.Exception.Message)" -ForegroundColor Yellow; continue }
+    Write-Host "Testing the scheduled job ($mode)..."
+    try { $ok = Test-Export } catch { Write-Host "It would not start: $($_.Exception.Message)" -ForegroundColor Yellow; $ok = $false }
+    if ($ok) { $works = $true; break }
+}
+if ($works) {
+    Write-Host 'Done: the scheduled job sent the trades on its own, and it repeats every 10 minutes. You can close this window.' -ForegroundColor Green
+}
+else {
+    Write-Host 'The scheduled job did not work. Send a screenshot of this window.' -ForegroundColor Red
+    Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue | Format-List LastRunTime, LastTaskResult, NextRunTime
+}

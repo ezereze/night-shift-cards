@@ -73,15 +73,19 @@ try {
 
     $now = [DateTime]::UtcNow
     $changed = $hash -ne $state.hash
+    $flag = Join-Path $dir 'beat-now'          # install.ps1 drops this to make the next run send a heartbeat
+    $force = Test-Path $flag
     if ($changed) {
         Send-File 'trades.csv' $csv ('trades ' + $now.ToString('yyyy-MM-dd HH:mm') + ' UTC')
         $state.hash = $hash
         Write-Log 'sent trades.csv'
     }
     # a heartbeat about once an hour, so a stopped export shows up
-    if ($changed -or ($now.Ticks - [long]$state.beat) -ge [TimeSpan]::FromMinutes(55).Ticks) {
+    if ($changed -or $force -or ($now.Ticks - [long]$state.beat) -ge [TimeSpan]::FromMinutes(55).Ticks) {
         Send-File 'sync.txt' ($now.ToString('yyyy-MM-ddTHH:mm:ssZ') + "`n") 'sync'
         $state.beat = $now.Ticks
+        Write-Log 'sent heartbeat'
+        if ($force) { Remove-Item $flag -ErrorAction SilentlyContinue }
     }
     $state | ConvertTo-Json | Set-Content $stateFile
 }
