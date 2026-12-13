@@ -14,6 +14,7 @@ function Sha([string]$p) { return (Get-FileHash -LiteralPath $p -Algorithm SHA25
 function Tree([string]$d) {
     $s = Join-Path $d 'sent'
     if (-not (Test-Path -LiteralPath $s)) { return @() }
+    $s = (Get-Item -LiteralPath $s).FullName          # the temp folder can be given in its short form
     return @(Get-ChildItem -LiteralPath $s -Recurse -File | ForEach-Object { $_.FullName.Substring($s.Length + 1) } | Sort-Object)
 }
 function LogLines([string]$d) {
