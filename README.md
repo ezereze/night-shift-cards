@@ -3,7 +3,8 @@
 Daily Story cards for a build-in-public series about a futures bot trading a prop-firm evaluation.
 
 - `server/` runs on the trading machine. `install.ps1` is pasted once; it schedules `export.ps1`, which sends the
-  closed trades (time, market, side, size, risk, result, setup score) to a private repo every 10 minutes.
+  closed trades (time, market, side, size, risk, result, setup score) to a private repo every 10 minutes, and the
+  bot's 1-minute candle files and fill prices (for the trade charts in the videos) once a day's file is complete.
   No account names or other details leave the machine.
 - `pipeline/daily.py` turns that log into the day's card(s) from `story/story.html`, then reads back what was drawn
   (every row, both totals, the disclaimer, nothing outside the Story safe area) and refuses to post if anything differs.

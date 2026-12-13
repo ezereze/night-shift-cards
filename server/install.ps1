@@ -4,6 +4,8 @@
 # It needs an administrator window for the background job; started from a normal window, it opens one (click Yes).
 # It finds the bot's trade log, keeps the token encrypted on this machine, sends the trades once, schedules that send
 # every 10 minutes, then starts the scheduled job once and waits until it has really sent: "Done" means it works.
+# The same job sends the bot's candle files and fill log (1-minute market prices and fill prices, for the trade charts
+# in the videos) once the bot writes them: about 50 files every 10 minutes until it has caught up, then each day's.
 # It never touches the bot or the trading platform.
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -63,6 +65,13 @@ function Install-Export {
         Set-Content -Path (Join-Path $dir 'config.json') -Encoding UTF8
     $code = Invoke-RestMethod "https://raw.githubusercontent.com/$owner/night-shift-cards/main/server/export.ps1"
     $ps1 = Join-Path $dir 'export.ps1'
+    # a working export is never replaced by a script that does not read cleanly
+    $parseTokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput([string]$code, [ref]$parseTokens, [ref]$parseErrors)
+    if ($parseErrors -and $parseErrors.Count -gt 0) {
+        throw ('The new export script did not read cleanly (' + $parseErrors[0].Message + '). Nothing was changed: the export you had keeps running. Send a screenshot of this window.')
+    }
     Set-Content -Path $ps1 -Value $code -Encoding UTF8
     Remove-Item (Join-Path $dir 'state.json') -ErrorAction SilentlyContinue
 
@@ -74,6 +83,9 @@ function Install-Export {
                'cannot reach night-shift-data: make a new one with access to that repo and Contents set to Read and write, then run the line again.')
     }
     Write-Host 'First send worked: the trades are on GitHub.' -ForegroundColor Green
+    $candles = @(Get-ChildItem -LiteralPath (Split-Path -Parent $src) -File -Filter 'bars_*.csv' -ErrorAction SilentlyContinue)
+    if ($candles.Count -gt 0) { Write-Host "Candle files found: $($candles.Count). They go up about 50 every 10 minutes, the newest first." }
+    else { Write-Host 'No candle files yet: they appear once bot v13.11 is running, and are sent from then on.' -ForegroundColor Yellow }
 
     # 5. the schedule: every 10 minutes, all day, every day. 'background' runs whether or not you're logged in (needs
     #    admin rights to set up); 'session' runs inside your login through a launcher that opens no window.

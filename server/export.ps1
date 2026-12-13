@@ -1,6 +1,8 @@
 # Night Shift export. Every 10 minutes (Task Scheduler, set up by install.ps1) this copies the trade log to the
 # private GitHub repo, keeping only what the daily Story needs: time, market, side, prices, size, risk, result,
-# best and worst R, and the setup score. The account name becomes A1, A2, ... and nothing else leaves this machine.
+# best and worst R, and the setup score. The account name becomes A1, A2, ...
+# It also sends the bot's candle files and fill log (1-minute market prices and the bot's fill prices, for the trade
+# charts in the videos; see "the candle files" below). Nothing else leaves this machine.
 # Settings (config.json) and the encrypted token (token.bin) sit next to this file. Windows PowerShell 5.1 or later.
 param([string]$TestIn = '', [string]$TestOut = '')
 $ErrorActionPreference = 'Stop'
@@ -88,6 +90,87 @@ try {
         if ($force) { Remove-Item $flag -ErrorAction SilentlyContinue }
     }
     $state | ConvertTo-Json | Set-Content $stateFile
+
+    # --- the candle files ---------------------------------------------------------------------------------------------
+    # The bot (v13.11 and later) writes the 1-minute candles of each contract, one small file a day
+    # (bars_<contract>_<yyyyMMdd>.csv), and its fills (fills_<yyyyMM>.csv) next to the trade log, for the trade charts
+    # in the videos: market prices and fill prices only, no account name and nothing about how the bot trades. Each
+    # file goes to the private repo as it is (candles/<yyyyMM>/<file>; the fill log to candles/<file>) once it has not
+    # changed for 20 minutes: at most 50 files a run, the newest first, and a file that changes again at most every
+    # 3 hours. Nothing on this machine is changed or deleted here (the bot itself keeps only its last 30 days of candle
+    # files). A problem with a candle file is logged and never stops the trade log above; its message also goes to
+    # candles/status.txt in the repo, once for each new message, so it can be seen from there.
+    $candleError = ''
+    try {
+        $folder = Split-Path -Parent $cfg.source
+        $candleState = Join-Path $dir 'candles.txt'
+        $seen = @{}
+        if (Test-Path $candleState) {
+            foreach ($l in [IO.File]::ReadAllLines($candleState)) {
+                $p = $l.Split('|')
+                if ($p.Length -eq 4) { $seen[$p[0]] = $l }
+            }
+        }
+        $files = @(Get-ChildItem -LiteralPath $folder -File |
+                   Where-Object { $_.Name -match '^(bars_[A-Za-z0-9_-]+_[0-9]{8}|fills_[0-9]{6})[.]csv$' } |
+                   Sort-Object LastWriteTimeUtc -Descending)
+        $keep = New-Object System.Collections.Generic.List[string]
+        $sent = 0
+        $failed = 0
+        foreach ($f in $files) {
+            $sig = [string]$f.Length + '|' + [string]$f.LastWriteTimeUtc.Ticks
+            $old = $seen[$f.Name]
+            $lastSent = [long]0
+            if ($old) {
+                $p = $old.Split('|')
+                if (($p[1] + '|' + $p[2]) -eq $sig) { $keep.Add($old); continue }
+                $lastSent = [long]$p[3]
+            }
+            $quiet = ($now - $f.LastWriteTimeUtc).TotalMinutes -ge 20
+            $rested = ($now.Ticks - $lastSent) -ge [TimeSpan]::FromHours(3).Ticks
+            if ((-not $quiet) -or (-not $rested) -or ($sent -ge 50) -or ($failed -ge 3)) {
+                if ($old) { $keep.Add($old) }
+                continue
+            }
+            try {
+                if ($sent -eq 0) { Write-Host 'Sending candle files (the first time this takes a minute or two)...' }
+                $fs = [IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                try { $data = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+                if ($f.Name.StartsWith('bars_')) { $to = 'candles/' + $f.Name.Substring($f.Name.Length - 12, 6) + '/' + $f.Name }
+                else { $to = 'candles/' + $f.Name }
+                Send-File $to $data ('candles ' + $f.Name)
+                $keep.Add($f.Name + '|' + $sig + '|' + [string]$now.Ticks)
+                $sent++
+            }
+            catch {
+                $failed++
+                if ($old) { $keep.Add($old) }
+                $candleError = $f.Name + ': ' + $_.Exception.Message
+                Write-Log ('candles: ' + $candleError)
+            }
+        }
+        [IO.File]::WriteAllText($candleState, (($keep -join "`n") + "`n"))
+        if ($sent -gt 0) {
+            Write-Log ('sent ' + $sent + ' candle file(s)')
+            Write-Host ('Sent ' + $sent + ' candle file(s).')
+        }
+    }
+    catch {
+        $candleError = $_.Exception.Message
+        Write-Log ('candles: ' + $candleError)
+    }
+    if ($candleError) {
+        try {
+            $noteFile = Join-Path $dir 'candles-error.txt'
+            $lastNote = ''
+            if (Test-Path $noteFile) { $lastNote = [IO.File]::ReadAllText($noteFile) }
+            if ($lastNote -ne $candleError) {
+                Send-File 'candles/status.txt' ($now.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $candleError + "`n") 'candles status'
+                [IO.File]::WriteAllText($noteFile, $candleError)
+            }
+        }
+        catch { Write-Log ('candles: could not send the status: ' + $_.Exception.Message) }
+    }
 }
 catch {
     Write-Log ('error: ' + $_.Exception.Message)
