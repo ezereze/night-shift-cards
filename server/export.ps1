@@ -1,17 +1,22 @@
 # Night Shift export. Every 10 minutes (Task Scheduler, set up by install.ps1) this copies the trade log to the
 # private GitHub repo, keeping only what the daily Story needs: time, market, side, prices, size, risk, result,
 # best and worst R, and the setup score. The account name becomes A1, A2, ...
+# The second bot's trade log (scalp\scalp_trades.csv next to the first one's) goes the same way: time, market, side,
+# size, prices, result and R, picked by column name; an account on a practice connection is marked SIM.
 # It also sends the bot's candle files and fill log (1-minute market prices and the bot's fill prices, for the trade
 # charts in the videos; see "the candle files" below). Nothing else leaves this machine.
 # Settings (config.json) and the encrypted token (token.bin) sit next to this file. Windows PowerShell 5.1 or later.
-param([string]$TestIn = '', [string]$TestOut = '')
+# For testing: -DryDir <folder> -DrySource <a trades.csv> runs everything without GitHub, the token or the real
+# settings: what would be sent is written under <folder>\sent, and the state files are kept in <folder>.
+param([string]$TestIn = '', [string]$TestOut = '', [string]$TestScalpIn = '', [string]$DryDir = '', [string]$DrySource = '')
 $ErrorActionPreference = 'Stop'
+$script:acctAlias = @{}
 
 function Convert-TradeLog([string]$text) {
     $keep = @(0, 1, 2, 11, 12, 13, 14, 15, 16, 20, 21, 23)
     $out = New-Object System.Collections.Generic.List[string]
     $out.Add('time_et,market,event,entry,stop,target,contracts,risk_usd,pnl_usd,best_r,worst_r,score,side,acct')
-    $alias = @{}
+    $alias = $script:acctAlias
     foreach ($line in ($text -split "`r?`n")) {
         if ($line.Length -eq 0 -or $line.StartsWith('time_et')) { continue }
         $f = $line.Split(',')
@@ -32,12 +37,54 @@ function Convert-TradeLog([string]$text) {
     return (($out -join "`n") + "`n")
 }
 
+# the second bot's log: the columns are found by their names in its first line, so added columns don't matter
+function Convert-ScalpLog([string]$text) {
+    $want = @('time_et', 'event', 'id', 'market', 'session', 'trade_no', 'side', 'qty', 'entry', 'stop', 'target',
+              'exit_time', 'exit_price', 'how', 'pnl_usd', 'fees_usd', 'r_multiple')
+    $lines = $text -split "`r?`n"
+    if ($lines.Length -lt 1 -or -not $lines[0].StartsWith('time_et')) { return '' }
+    $names = $lines[0].Split(',')
+    $idx = @{}
+    for ($i = 0; $i -lt $names.Length; $i++) { $idx[$names[$i].Trim()] = $i }
+    $out = New-Object System.Collections.Generic.List[string]
+    $out.Add((($want -join ',') + ',acct'))
+    for ($n = 1; $n -lt $lines.Length; $n++) {
+        $line = $lines[$n]
+        if ($line.Length -eq 0) { continue }
+        $f = $line.Split(',')
+        $vals = New-Object System.Collections.Generic.List[string]
+        foreach ($w in $want) {
+            if ($idx.ContainsKey($w) -and $idx[$w] -lt $f.Length) { $vals.Add($f[$idx[$w]].Trim()) } else { $vals.Add('') }
+        }
+        $acct = ''
+        if ($idx.ContainsKey('account') -and $idx['account'] -lt $f.Length -and $f[$idx['account']].Trim().Length -gt 0) {
+            $a = $f[$idx['account']].Trim()
+            if ($a -match '^(Sim|Playback)') { $acct = 'SIM' }
+            else {
+                if (-not $script:acctAlias.ContainsKey($a)) { $script:acctAlias[$a] = 'A' + ($script:acctAlias.Count + 1) }
+                $acct = $script:acctAlias[$a]
+            }
+        }
+        $vals.Add($acct)
+        $out.Add(($vals -join ','))
+    }
+    return (($out -join "`n") + "`n")
+}
+
 if ($TestIn) {
     [IO.File]::WriteAllText($TestOut, (Convert-TradeLog ([IO.File]::ReadAllText($TestIn))))
     return
 }
+if ($TestScalpIn) {
+    [IO.File]::WriteAllText($TestOut, (Convert-ScalpLog ([IO.File]::ReadAllText($TestScalpIn))))
+    return
+}
 
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($DryDir) {
+    $dir = $DryDir
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+}
 $logFile = Join-Path $dir 'export.log'
 function Write-Log([string]$m) {
     if ((Test-Path $logFile) -and (Get-Item $logFile).Length -gt 200KB) { $tail = Get-Content $logFile -Tail 200; Set-Content -Path $logFile -Value $tail }
@@ -47,10 +94,16 @@ function Write-Log([string]$m) {
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Add-Type -AssemblyName System.Security
-    $cfg = Get-Content (Join-Path $dir 'config.json') -Raw | ConvertFrom-Json
-    $enc = [IO.File]::ReadAllBytes((Join-Path $dir 'token.bin'))
-    $token = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect(
-        $enc, $null, [Security.Cryptography.DataProtectionScope]::LocalMachine))
+    if ($DryDir) {
+        $cfg = [pscustomobject]@{ source = $DrySource; repo = 'dry/run' }
+        $token = ''
+    }
+    else {
+        $cfg = Get-Content (Join-Path $dir 'config.json') -Raw | ConvertFrom-Json
+        $enc = [IO.File]::ReadAllBytes((Join-Path $dir 'token.bin'))
+        $token = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect(
+            $enc, $null, [Security.Cryptography.DataProtectionScope]::LocalMachine))
+    }
 
     # read the log even while the platform has it open
     $fs = [IO.File]::Open($cfg.source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -65,6 +118,12 @@ try {
 
     $headers = @{ Authorization = "Bearer $token" }
     function Send-File([string]$path, [string]$content, [string]$message) {
+        if ($DryDir) {
+            $target = Join-Path (Join-Path $DryDir 'sent') $path.Replace('/', '\')
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+            [IO.File]::WriteAllText($target, $content)
+            return
+        }
         $url = "https://api.github.com/repos/$($cfg.repo)/contents/$path"
         $body = @{ message = $message; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($content)) }
         try { $body.sha = (Invoke-RestMethod -Uri $url -Headers $headers -UserAgent 'night-shift-export' -Method Get).sha }
@@ -89,6 +148,24 @@ try {
         Write-Log 'sent heartbeat'
         if ($force) { Remove-Item $flag -ErrorAction SilentlyContinue }
     }
+    # the second bot's trade log, once it exists (it is written at that bot's first trade)
+    try {
+        $scalpFile = Join-Path (Join-Path (Split-Path -Parent $cfg.source) 'scalp') 'scalp_trades.csv'
+        if (Test-Path -LiteralPath $scalpFile) {
+            $fs = [IO.File]::Open($scalpFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try { $stext = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+            $scsv = Convert-ScalpLog $stext
+            if ($scsv.Length -gt 0) {
+                $shash = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($scsv))).Replace('-', '')
+                if ($shash -ne [string]$state.scalp) {
+                    Send-File 'scalp_trades.csv' $scsv ('scalp trades ' + $now.ToString('yyyy-MM-dd HH:mm') + ' UTC')
+                    $state | Add-Member -NotePropertyName scalp -NotePropertyValue $shash -Force
+                    Write-Log 'sent scalp_trades.csv'
+                }
+            }
+        }
+    }
+    catch { Write-Log ('scalp: ' + $_.Exception.Message) }
     $state | ConvertTo-Json | Set-Content $stateFile
 
     # --- the candle files ---------------------------------------------------------------------------------------------
