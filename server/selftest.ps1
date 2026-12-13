@@ -22,6 +22,7 @@ function LogLines([string]$d) {
 }
 try {
     Clear-Host
+    New-Item -ItemType Directory -Force -Path $t | Out-Null
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $adm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     Say ('0 PowerShell ' + $PSVersionTable.PSVersion.ToString() + ', administrator window: ' + $adm + ', UTC ' + [DateTime]::UtcNow.ToString('HH:mm:ss'))
