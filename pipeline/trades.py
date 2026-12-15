@@ -57,11 +57,12 @@ def trading_day(t: dt.datetime) -> dt.date:
     return t.date() + dt.timedelta(days=1) if t.hour >= 18 else t.date()
 
 
-def load(path, unexited=None, extra=None) -> list:
+def load(path, unexited=None, extra=None, scalp=None) -> list:
     """Closed trades in closing order. If `unexited` is a list, entries that never got an exit (replaced by a later
     entry on the same market, or still open at the end of the log) are added to it as (trading_day, market, time).
     `extra` is an optional corrections file with the same columns: rows the bot never logged (an exit made outside
-    the bot, taken from the broker's fills). It is merged into the log by time."""
+    the bot, taken from the broker's fills). It is merged into the log by time.
+    `scalp` is the second bot's trade log; its closed trades are merged in and all are numbered together."""
     with open(path, newline='', encoding='utf-8-sig') as fh:
         rows = list(csv.DictReader(fh))
     if extra:
@@ -106,4 +107,56 @@ def load(path, unexited=None, extra=None) -> list:
         ))
     for e in open_trades.values():
         note(e)
+    if scalp:
+        out = merge(out, load_scalp(scalp, unexited))
+    return out
+
+
+def load_scalp(path, unexited=None) -> list:
+    """The second bot's closed trades (its log has an entry line and an exit line per trade, paired by id).
+    Practice-account rows (acct SIM) are left out. It logs no setup score."""
+    with open(path, newline='', encoding='utf-8-sig') as fh:
+        rows = list(csv.DictReader(fh))
+    entries, out = {}, []
+    for r in rows:
+        if (r.get('acct') or '').strip() == 'SIM':
+            continue
+        ev = (r.get('event') or '').strip()
+        tid = (r.get('id') or '').strip()
+        if ev == 'entry':
+            entries[tid] = r
+            continue
+        if ev != 'exit':
+            continue
+        t = _time(r.get('exit_time')) or _time(r.get('time_et'))
+        pnl = _dec(r.get('pnl_usd'))
+        if t is None or pnl is None:
+            continue
+        e = entries.pop(tid, None)
+        src = e if e is not None else r
+        rm = _dec(r.get('r_multiple'))
+        out.append(Trade(
+            n=0, day=trading_day(t),
+            entry_et=_time(src.get('time_et')) if e is not None else None,
+            exit_et=t,
+            market=(r.get('market') or '').strip(),
+            side=(src.get('side') or '').strip() or 'long',
+            contracts=_int(src.get('qty')),
+            risk=abs(pnl / rm) if rm else None,
+            pnl=pnl, score=None, best_r=None,
+            acct=(r.get('acct') or '').strip(),
+        ))
+    if unexited is not None:
+        for e in entries.values():
+            t = _time(e.get('time_et'))
+            if t is not None:
+                unexited.append((trading_day(t), (e.get('market') or '').strip(), t))
+    return out
+
+
+def merge(a, b) -> list:
+    """Both bots' trades as one list, numbered in the order they closed."""
+    out = sorted(a + b, key=lambda t: t.exit_et)          # stable: same-second trades keep the first log's order
+    for i, t in enumerate(out):
+        t.n = i + 1
     return out

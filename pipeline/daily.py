@@ -135,6 +135,7 @@ def main():
     ap.add_argument('--posted-dir')
     ap.add_argument('--sync-file')
     ap.add_argument('--extra', help='corrections file (rows the bot never logged); ignored if missing')
+    ap.add_argument('--scalp', help="the second bot's trade log; default: scalp_trades.csv next to --data, if there")
     ap.add_argument('--config', help='story.json: {"attempt": N, "since": "YYYY-MM-DD HH:MM:SS" (ET)}; '
                                      'only that attempt counts. Ignored if missing')
     a = ap.parse_args()
@@ -165,7 +166,8 @@ def main():
             return 6
     unexited = []
     extra = a.extra if a.extra and pathlib.Path(a.extra).exists() else None
-    all_trades = T.load(a.data, unexited, extra)
+    scalp = pathlib.Path(a.scalp) if a.scalp else pathlib.Path(a.data).with_name('scalp_trades.csv')
+    all_trades = T.load(a.data, unexited, extra, str(scalp) if scalp.exists() else None)
     attempt = since = None
     if a.config and pathlib.Path(a.config).exists():
         cfg = json.loads(pathlib.Path(a.config).read_text())
